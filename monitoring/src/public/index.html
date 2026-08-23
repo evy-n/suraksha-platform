@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>SuRaksha — System Status</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; background: #0F172A; color: white; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+    .card { background: #1E293B; padding: 40px; border-radius: 12px; width: 420px; text-align: center; }
+    .status-dot { width: 16px; height: 16px; border-radius: 50%; display: inline-block; margin-right: 8px; }
+    .up { background: #22C55E; }
+    .down { background: #EF4444; }
+    .degraded { background: #F59E0B; }
+    .unknown { background: #6B7280; }
+    h1 { font-size: 20px; }
+    .big-status { font-size: 28px; font-weight: 700; margin: 20px 0; }
+    .uptime { color: #94A3B8; }
+    .history-row { display: flex; justify-content: space-between; font-size: 12px; color: #94A3B8; padding: 6px 0; border-bottom: 1px solid #334155; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🛡️ SuRaksha Backend Status</h1>
+    <div class="big-status" id="statusText">Checking...</div>
+    <div class="uptime" id="uptimeText"></div>
+    <div id="historyList" style="margin-top: 20px; text-align: left;"></div>
+  </div>
+
+  <script>
+    // Yeh page har 10 second mein /api/status se latest data khींchta hai
+    // aur screen update karta hai. Simple polling — koi complex framework
+    // nahi chahiye is chhoti status page ke liye.
+    async function refresh() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+
+        const statusEl = document.getElementById('statusText');
+        const dotClass = data.currentStatus.toLowerCase();
+        statusEl.innerHTML = '<span class="status-dot ' + dotClass + '"></span>' + data.currentStatus;
+
+        document.getElementById('uptimeText').innerText =
+          'Uptime (last ' + data.history.length + ' checks): ' + data.uptimePercent + '%';
+
+        const list = document.getElementById('historyList');
+        list.innerHTML = data.history.slice().reverse().map(h =>
+          '<div class="history-row"><span>' + new Date(h.time).toLocaleTimeString() + '</span><span>' + h.status + (h.responseTimeMs ? ' (' + h.responseTimeMs + 'ms)' : '') + '</span></div>'
+        ).join('');
+      } catch (e) {
+        document.getElementById('statusText').innerText = 'Monitor unreachable';
+      }
+    }
+    refresh();
+    setInterval(refresh, 10000);
+  </script>
+</body>
+</html>

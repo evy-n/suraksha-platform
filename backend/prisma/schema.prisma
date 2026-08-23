@@ -1,0 +1,673 @@
+// =====================================================================
+// SURAKSHA DATABASE SCHEMA
+// Yeh file poore database ka blueprint hai — har table (model) yahan
+// define hota hai. Prisma isko padhkar actual SQL database bana deta hai.
+//
+// Dev mein hum SQLite use kar rahe hain (koi setup nahi chahiye, ek file
+// hi database hai). Production mein isko PostgreSQL pe switch karna hai —
+// bas neeche "datasource db" mein provider = "postgresql" karo aur
+// .env mein DATABASE_URL ko Postgres connection string se replace karo.
+// =====================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite" // PRODUCTION mein isko "postgresql" karo
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------
+// COMPANY = ek MSME client (jaise "Sharma Textiles Pvt Ltd")
+// ---------------------------------------------------------------------
+model Company {
+  id            String   @id @default(uuid())
+  name          String
+  sector        String   // retail | healthcare | manufacturing | saas | other
+  size          String   // 1-10 | 11-50 | 51-200 | 200+
+  gstin         String?
+  createdAt     DateTime @default(now())
+
+  // Automated Security Scheduler ke liye — company apni website URL
+  // set karti hai aur auto-monitoring on karti hai (sirf GROWTH/FULL_MSSP
+  // plans ke liye available, jaisa pricing page pe promise kiya gaya hai)
+  monitoredUrl          String?
+  autoMonitoringEnabled Boolean @default(false)
+
+  // Weekly/Monthly auto-email summary report settings
+  reportFrequency  String    @default("WEEKLY") // WEEKLY | MONTHLY | OFF
+  lastReportSentAt DateTime?
+
+  users         User[]
+  subscription  Subscription?
+  checklist     ComplianceItem[]
+  documents     Document[]
+  widgets       ConsentWidget[]
+  dataRequests  DataRightsRequest[]
+  breaches      BreachReport[]
+  scans         SecurityScan[]
+  supportTickets SupportTicket[]
+  payments      Payment[]
+  chatMessages  ChatMessage[]
+  dataMapEntries DataMapEntry[]
+  controls      ComplianceControl[]
+}
+
+// ---------------------------------------------------------------------
+// USER = ek insaan jo login karta hai USER PORTAL mein (MSME owner/staff)
+// Yeh Admin se bilkul alag table/system hai — dono kabhi mix nahi honge.
+// ---------------------------------------------------------------------
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  phone        String?
+  passwordHash String?  // ab optional hai — Supabase Auth credentials manage karta hai naye users ke liye
+  role         String   @default("OWNER") // OWNER | STAFF
+  companyId    String
+  company      Company  @relation(fields: [companyId], references: [id])
+  createdAt    DateTime @default(now())
+
+  // Supabase Auth se link — Google/Phone/Email login sab Supabase handle
+  // karta hai, yeh field bata deta hai "yeh profile kis Supabase identity
+  // se belong karta hai". App ka apna data (checklist, scans, etc.) is
+  // User.id se hi juda rehta hai, Supabase se nahi.
+  supabaseUserId String? @unique
+
+  // Notification preferences — "Notification Settings" screen isi ko
+  // read/update karti hai
+  emailOptIn      Boolean @default(true)
+  whatsappOptIn   Boolean @default(false) // default false kyunki phone number verify nahi hai abhi
+  whatsappNumber  String?
+
+  trainingProgress TrainingProgress[]
+}
+
+// ---------------------------------------------------------------------
+// ADMIN = internal team member jo ADMIN PORTAL mein login karta hai.
+// Yeh User table se COMPLETELY separate hai — alag login system,
+// alag JWT secret, alag routes. Isi liye "domain alag" wali requirement
+// poori hoti hai.
+// ---------------------------------------------------------------------
+model Admin {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         String   @default("SUPPORT") // SUPER_ADMIN | SUPPORT | DPO | SALES
+  createdAt    DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// SUBSCRIPTION = company ka billing plan
+// ---------------------------------------------------------------------
+model Subscription {
+  id            String   @id @default(uuid())
+  companyId     String   @unique
+  company       Company  @relation(fields: [companyId], references: [id])
+  planType      String   @default("STARTER") // STARTER | GROWTH | FULL_MSSP
+  status        String   @default("ACTIVE")  // ACTIVE | PAST_DUE | CANCELLED
+  razorpaySubId String?
+  renewalDate   DateTime?
+  createdAt     DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// COMPLIANCE ITEM = ek checklist task (jaise "Privacy Policy banao")
+// Compliance Score is table se hi calculate hota hai (% completed items)
+// ---------------------------------------------------------------------
+model ComplianceItem {
+  id          String    @id @default(uuid())
+  companyId   String
+  company     Company   @relation(fields: [companyId], references: [id])
+  title       String
+  category    String    // CONSENT | SECURITY | DOCUMENTATION | TRAINING
+  status      String    @default("PENDING") // PENDING | COMPLETED
+  completedAt DateTime?
+  completedBy String?   // us user ka naam jisne complete mark kiya — accountability ke liye
+  note        String?   // optional evidence/justification jab complete mark kiya gaya
+  createdAt   DateTime  @default(now())
+}
+
+// ---------------------------------------------------------------------
+// DOCUMENT = generated PDF (privacy policy, certificate, etc)
+// ---------------------------------------------------------------------
+model Document {
+  id          String   @id @default(uuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+  type        String   // PRIVACY_POLICY | COMPLIANCE_CERTIFICATE
+  fileName    String
+  filePath    String
+  generatedAt DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// CONSENT WIDGET = embeddable code company apni website pe lagata hai
+// ---------------------------------------------------------------------
+model ConsentWidget {
+  id         String   @id @default(uuid())
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id])
+  widgetCode String   @unique // unique embed ID
+  bannerText String   @default("We use cookies and collect data as per our Privacy Policy.")
+  themeColor String   @default("#1F2937")
+  // Bumped by the company whenever the notice text (bannerText) or
+  // underlying privacy policy materially changes. Every ConsentLog
+  // records which policyVersion was in effect when that consent was
+  // given — without this, there's no way to answer "what exactly did
+  // this visitor agree to?" months later after the notice has changed.
+  policyVersion Int    @default(1)
+  createdAt  DateTime @default(now())
+
+  logs       ConsentLog[]
+  versions   WidgetVersion[]
+}
+
+// ---------------------------------------------------------------------
+// WIDGET VERSION = immutable snapshot of exactly what a widget looked
+// like/said at a given policyVersion. Previously, ConsentLog only
+// stored a client-submitted `noticeTextSnapshot` string — useful as
+// supplemental telemetry, but not authoritative evidence, since an
+// arbitrary string from an anonymous browser client can't be trusted
+// as the definitive record of what was legally shown. This table is
+// the server-side, tenant-owned, never-edited-in-place source of
+// truth: every time a company bumps policyVersion (widget.controller's
+// updateWidget with bumpPolicyVersion), a new WidgetVersion row is
+// created capturing the exact text/config at that moment, and it is
+// NEVER updated or deleted afterward — only new versions are added.
+// ConsentLog.widgetVersionId references the row that was actually
+// live when a given visitor acted.
+// ---------------------------------------------------------------------
+model WidgetVersion {
+  id             String        @id @default(uuid())
+  widgetId       String
+  widget         ConsentWidget @relation(fields: [widgetId], references: [id])
+  version        Int
+  bannerText     String
+  themeColor     String
+  // JSON array snapshot of the consent categories offered at this
+  // version, e.g. ["NECESSARY","ANALYTICS","MARKETING"] — see
+  // ConsentDecision below for how a visitor's per-category choices
+  // reference this.
+  categoriesJson String
+  // SHA-256 of (bannerText + themeColor + categoriesJson) — an
+  // integrity fingerprint so "was this row ever altered after the
+  // fact" is independently checkable, not just "assume the DB wasn't
+  // touched."
+  contentHash    String
+  createdByUserId String?
+  createdAt      DateTime      @default(now())
+
+  logs           ConsentLog[]
+
+  @@unique([widgetId, version])
+}
+
+// ---------------------------------------------------------------------
+// CONSENT LOG = jab end-customer (widget dekhne wala visitor) "Accept",
+// "Reject", ya "Withdraw" karta hai, WOH EVENT YAHAN RECORD HOTA HAI.
+//
+// Yeh table sabse important hai poore product mein — ismein consent ka
+// EVIDENCE store hota hai (visitorId, action, policyVersion,
+// noticeTextSnapshot, timestamp). Bina is table ke, widget sirf ek
+// dikhawe ka banner tha.
+//
+// IMPORTANT — copy/positioning note: this record is consent EVIDENCE,
+// not automatically "legal proof of valid consent." Whether a given
+// row is legally sufficient depends on factors this table alone
+// cannot guarantee (was the notice actually clear and specific to the
+// purpose, was consent freely given, is the underlying processing
+// itself lawful, etc.) — those are legal/product judgment calls, not
+// something a database row can certify. Product copy and generated
+// reports should say "consent evidence record," not "legal proof."
+//
+// visitorId ek anonymous, browser-generated random ID hai (koi email/
+// naam nahi) — ironic but correct: khud ek privacy tool ko bhi
+// minimum-data-collection follow karna chahiye.
+// ---------------------------------------------------------------------
+model ConsentLog {
+  id         String        @id @default(uuid())
+  widgetId   String
+  widget     ConsentWidget @relation(fields: [widgetId], references: [id])
+  companyId  String        // duplicate rakha hai taaki company-wide query fast ho, widget join na karna pade
+  visitorId  String        // anonymous random ID (localStorage se aata hai, PII nahi)
+  action     String        // ACCEPT | REJECT | WITHDRAW
+  // Snapshot of the widget's policyVersion AT THE TIME this event was
+  // recorded — deliberately copied here rather than only joined via
+  // `widget`, because the widget's live policyVersion changes over
+  // time and this log entry must keep saying what was true when the
+  // visitor actually acted, not what's true today.
+  policyVersion Int?
+  // Authoritative link to the exact immutable WidgetVersion row that
+  // was live when this event happened — nullable because ConsentLog
+  // rows created before this field existed (or via an old cached
+  // widget.js on a customer's site that predates version tracking)
+  // won't have one; noticeTextSnapshot below remains as the fallback
+  // for those.
+  widgetVersionId String?
+  widgetVersion   WidgetVersion? @relation(fields: [widgetVersionId], references: [id])
+  // Client-submitted snapshot of the banner text at click-time —
+  // SUPPLEMENTAL telemetry only, not authoritative (an anonymous
+  // browser client's own claim isn't proof by itself). widgetVersionId
+  // above is the authoritative server-side record when present.
+  noticeTextSnapshot String?
+  pageUrl    String?       // kis page pe consent diya gaya
+  createdAt  DateTime      @default(now())
+
+  decisions  ConsentDecision[]
+}
+
+// ---------------------------------------------------------------------
+// CONSENT DECISION = granular, per-category breakdown of ONE
+// ConsentLog event. The top-level ConsentLog.action (ACCEPT/REJECT/
+// WITHDRAW) remains the simple case ("accept everything" / "reject
+// everything" / "withdraw everything"). When a visitor makes granular
+// choices ("allow Analytics but not Marketing"), that breakdown is
+// recorded here — one row per category per decision event. This is
+// what makes "Accept" actually answer "consented to WHAT" rather than
+// being an opaque yes/no.
+// ---------------------------------------------------------------------
+model ConsentDecision {
+  id           String     @id @default(uuid())
+  consentLogId String
+  consentLog   ConsentLog @relation(fields: [consentLogId], references: [id])
+  category     String     // e.g. NECESSARY | FUNCTIONAL | ANALYTICS | MARKETING (configurable, not a hardcoded enum)
+  granted      Boolean
+
+  @@unique([consentLogId, category])
+}
+
+// ---------------------------------------------------------------------
+// DATA RIGHTS REQUEST = end-customer ne "delete my data" bola
+// ---------------------------------------------------------------------
+model DataRightsRequest {
+  id            String    @id @default(uuid())
+  companyId     String
+  company       Company   @relation(fields: [companyId], references: [id])
+  customerEmail String
+  requestType   String    // ACCESS | DELETE | CORRECTION
+  status        String    @default("PENDING") // PENDING | COMPLETED | REJECTED
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+}
+
+// ---------------------------------------------------------------------
+// BREACH REPORT = agar security incident hota hai
+// ---------------------------------------------------------------------
+model BreachReport {
+  id          String   @id @default(uuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+  description String
+  severity    String   @default("MEDIUM") // LOW | MEDIUM | HIGH | CRITICAL
+  status      String   @default("OPEN")   // OPEN | REPORTED_TO_BOARD | RESOLVED
+  reportedAt  DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// SECURITY SCAN = monthly automated vulnerability scan result
+// ---------------------------------------------------------------------
+model SecurityScan {
+  id              String   @id @default(uuid())
+  companyId       String
+  company         Company  @relation(fields: [companyId], references: [id])
+  riskScore       Int      @default(0) // 0-100, higher = safer
+  findingsJson    String   // JSON string of vulnerabilities found
+  scannedUrl      String   @default("")
+  triggeredBy     String   @default("MANUAL") // MANUAL | SCHEDULED
+  scanDate        DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// PAYMENT = ek Razorpay transaction record (order create se lekar
+// payment success/fail tak). "Billing & Subscription" screen isی se
+// invoice history dikhata hai.
+// ---------------------------------------------------------------------
+model Payment {
+  id                String   @id @default(uuid())
+  companyId         String
+  company           Company  @relation(fields: [companyId], references: [id])
+  planType          String   // STARTER | GROWTH | FULL_MSSP
+  amount            Int      // paise mein (Razorpay convention) — e.g. ₹999 = 99900
+  currency          String   @default("INR")
+  razorpayOrderId   String   @unique
+  razorpayPaymentId String?
+  status            String   @default("CREATED") // CREATED | PAID | FAILED | REFUND_PENDING | REFUNDED
+  createdAt         DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// CHAT MESSAGE = "DPO Chat" screen ka data. Simple polling-based chat
+// (har few seconds mein frontend naye messages check karta hai) —
+// true WebSocket nahi, par functionally ek real chat hai.
+// ---------------------------------------------------------------------
+model ChatMessage {
+  id          String   @id @default(uuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+  senderType  String   // USER | DPO
+  senderName  String
+  message     String
+  createdAt   DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// DATA MAP ENTRY = "Data Mapping Dashboard" screen ka data. Company
+// khud declare karti hai ki kaunsa data kaha se aata hai, kaha store
+// hota hai, kis purpose ke liye, aur kisi third-party ko share hota hai ya nahi.
+// ---------------------------------------------------------------------
+model DataMapEntry {
+  id                  String   @id @default(uuid())
+  companyId           String
+  company             Company  @relation(fields: [companyId], references: [id])
+  dataType            String   // e.g. "Customer Email", "Payment Card Details"
+  source              String   // e.g. "Signup Form", "Checkout Page"
+  storageLocation     String   // e.g. "AWS Mumbai - Users DB"
+  purpose             String   // e.g. "Account creation and login"
+  sharedWithThirdParty Boolean @default(false)
+  thirdPartyName      String?
+  createdAt           DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------
+// SUPPORT TICKET = customer support system. Company ek ticket raise
+// karti hai, Admin team reply karti hai — dono "Support Tickets" screen
+// se dikhta hai.
+// ---------------------------------------------------------------------
+model SupportTicket {
+  id         String        @id @default(uuid())
+  companyId  String
+  company    Company       @relation(fields: [companyId], references: [id])
+  subject    String
+  status     String        @default("OPEN") // OPEN | IN_PROGRESS | RESOLVED
+  priority   String        @default("MEDIUM") // LOW | MEDIUM | HIGH
+  createdAt  DateTime      @default(now())
+  replies    TicketReply[]
+}
+
+model TicketReply {
+  id         String        @id @default(uuid())
+  ticketId   String
+  ticket     SupportTicket @relation(fields: [ticketId], references: [id])
+  senderType String        // USER | ADMIN
+  senderName String
+  message    String
+  createdAt  DateTime      @default(now())
+}
+
+// ---------------------------------------------------------------------
+// TRAINING MODULE = "Employee Training Center" ka content. Yeh global
+// content hai (company-specific nahi) — seed script isse populate
+// karta hai. Video-hosting infra nahi hai abhi, isliye text-based
+// lessons hain (5-min padhne layak, real original content).
+// ---------------------------------------------------------------------
+model TrainingModule {
+  id              String   @id @default(uuid())
+  title           String
+  category        String   // PHISHING | PASSWORDS | DATA_HANDLING | PHYSICAL_SECURITY | INCIDENT_RESPONSE
+  content         String   // full lesson text (markdown-ish)
+  durationMinutes Int      @default(5)
+  createdAt       DateTime @default(now())
+
+  progress        TrainingProgress[]
+}
+
+model TrainingProgress {
+  id          String         @id @default(uuid())
+  userId      String
+  user        User           @relation(fields: [userId], references: [id])
+  moduleId    String
+  module      TrainingModule @relation(fields: [moduleId], references: [id])
+  completed   Boolean        @default(false)
+  completedAt DateTime?
+  createdAt   DateTime       @default(now())
+
+  @@unique([userId, moduleId])
+}
+
+// ---------------------------------------------------------------------
+// AUDIT LOG = "kisne kya kiya" record. Security-sensitive actions
+// (admin login, refunds, plan changes, breach status changes, team
+// removal) yahan log hote hain — Admin panel ke "Audit Logs" screen
+// isی se populate hota hai.
+// ---------------------------------------------------------------------
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorType  String   // USER | ADMIN | SYSTEM
+  actorId    String
+  actorName  String
+  action     String   // e.g. "ADMIN_LOGIN", "REFUND_ISSUED", "PLAN_CHANGED", "STAFF_REMOVED"
+  targetType String?  // e.g. "Company", "Payment"
+  targetId   String?
+  metadata   String?  // JSON string with extra context
+  createdAt  DateTime @default(now())
+
+  // ---- Integrity chain (honest scope note — read before trusting this) ----
+  // `hash` = SHA-256 of (previousHash + actorType + actorId + action +
+  // targetType + targetId + metadata + createdAt) for THIS row, and
+  // `previousHash` links to the immediately preceding row's `hash`.
+  // This lets anyone detect if a historical row's content was altered
+  // OR if a row was deleted from the middle of the sequence (the chain
+  // breaks) — genuinely useful tamper-EVIDENCE.
+  //
+  // What this does NOT provide: true immutability. Whoever has direct
+  // database access can still edit a row's data AND recompute/rewrite
+  // its hash (and every hash after it, to keep the chain internally
+  // consistent) — a hash chain stored in the same database it protects
+  // cannot defend against a fully-trusted DB administrator rewriting
+  // history end-to-end. Real tamper-proofing needs the hash chain (or
+  // periodic checkpoints of it) written somewhere the DB admin doesn't
+  // also control — e.g. a separate write-once log, an external
+  // service, or a periodically-published checksum. That external
+  // anchor is NOT implemented here; this chain only protects against
+  // accidental corruption and casual/partial tampering, not a
+  // determined insider with full DB access. Documenting this honestly
+  // rather than claiming "cryptographically immutable," which would be
+  // false for the current architecture.
+  previousHash String?
+  hash         String?
+}
+
+// ---------------------------------------------------------------------
+// WEBHOOK EVENT = real dedup record for inbound webhooks (Razorpay).
+// Webhook senders (Razorpay included) retry delivery on any non-2xx
+// response or timeout, so the SAME event can legitimately arrive more
+// than once — sometimes even concurrently (two retries in flight at
+// once). Checking `Payment.status` before writing (what the first
+// webhook implementation did) is NOT true idempotency: two concurrent
+// requests can both read status=CREATED before either has written
+// PAID, and both then proceed to update.
+//
+// The `dedupeKey` unique constraint below is what actually closes
+// that race: it's an INSERT, not a read-then-write, so the database
+// itself guarantees only one request wins when two arrive for the
+// same event — the loser gets a unique-constraint violation, which
+// the handler treats as "already being processed / already processed,
+// acknowledge and stop" rather than a fresh event.
+//
+// dedupeKey is a SHA-256 hash of the raw webhook body rather than a
+// specific payload field like a Razorpay event ID: Razorpay's exact
+// event-ID field name/presence isn't something this codebase should
+// hardcode a guess at, whereas "the same bytes arrived twice" is true
+// by construction for any webhook retry regardless of payload shape.
+// ---------------------------------------------------------------------
+model WebhookEvent {
+  id         String   @id @default(uuid())
+  provider   String   // "razorpay"
+  eventType  String?  // e.g. "payment.captured" — informational only
+  dedupeKey  String   @unique
+  // PROCESSING | PROCESSED | FAILED — see webhook.controller.js's
+  // claimWebhookEvent() for the full state machine. Existence of this
+  // row is NOT the same as successful processing: an earlier version
+  // of this system inserted the row and only THEN processed the
+  // event, which meant a processing failure after a successful insert
+  // left the row behind forever — any retry hit the unique constraint,
+  // got treated as "already handled," and the event was silently
+  // never actually processed. `status` is what fixes that: only
+  // PROCESSED means done; PROCESSING/FAILED rows are reclaimable.
+  status     String   @default("PROCESSING")
+  receivedAt DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+// =====================================================================
+// COMPLIANCE EVIDENCE ARCHITECTURE
+// Previously "compliance" was just ComplianceItem (a checklist row with
+// a free-text `note`). That's fine for a simple task list but doesn't
+// model a real GRC evidence chain: which control, what evidence proves
+// it, has it been reviewed, does it point to an actual risk, and is
+// there a tracked remediation. This section adds that chain WITHOUT
+// removing ComplianceItem — the existing checklist keeps working
+// exactly as before; this is an additional, deeper layer for
+// organizations that need it; screens/APIs can adopt it incrementally.
+//
+//   ComplianceControl -> Evidence -> EvidenceVersion (immutable)
+//                      -> Finding -> Risk
+//                                 -> Remediation[]
+// =====================================================================
+
+model ComplianceControl {
+  id          String   @id @default(uuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id])
+  framework   String   // e.g. "DPDPA" — kept as a plain string, not an enum, so new frameworks don't need a migration
+  controlRef  String   // e.g. "5.1" — the framework's own numbering, not ours
+  title       String
+  description String?
+  ownerUserId String?
+  status      String   @default("NOT_STARTED") // NOT_STARTED | IN_PROGRESS | IMPLEMENTED | VERIFIED
+  createdAt   DateTime @default(now())
+
+  evidence    Evidence[]
+  findings    Finding[]
+}
+
+model Evidence {
+  id          String   @id @default(uuid())
+  controlId   String
+  control     ComplianceControl @relation(fields: [controlId], references: [id])
+  companyId   String   // duplicated for fast tenant-scoped queries — same pattern as ConsentLog.companyId elsewhere in this schema
+  type        String   // FILE | SCAN_RESULT | ATTESTATION | GENERATED_DOCUMENT
+  description String?
+  status      String   @default("SUBMITTED") // SUBMITTED | APPROVED | REJECTED | EXPIRED
+  createdByUserId String?
+  createdAt   DateTime @default(now())
+
+  versions    EvidenceVersion[]
+  reviews     Review[]
+}
+
+// Immutable — a new row is added for every re-upload/edit of the
+// underlying evidence file/content; existing rows are never updated or
+// deleted, so "what evidence was on file as of date X" stays answerable.
+model EvidenceVersion {
+  id             String   @id @default(uuid())
+  evidenceId     String
+  evidence       Evidence @relation(fields: [evidenceId], references: [id])
+  version        Int
+  // Pointer into the storage abstraction (see utils/storage.js) —
+  // NEVER a public URL. Actual file bytes live wherever the configured
+  // storage adapter puts them (local disk in dev, object storage in
+  // production); this is just the key to look it up through that
+  // abstraction, which is what enforces access control on read.
+  storageKey     String?
+  fileName       String?
+  mimeType       String?
+  sizeBytes      Int?
+  checksumSha256 String?
+  createdAt      DateTime @default(now())
+
+  @@unique([evidenceId, version])
+}
+
+model Review {
+  id           String   @id @default(uuid())
+  evidenceId   String
+  evidence     Evidence @relation(fields: [evidenceId], references: [id])
+  reviewerId   String?
+  reviewerType String   // ADMIN | USER
+  decision     String   // APPROVED | REJECTED | NEEDS_CHANGES
+  notes        String?
+  reviewedAt   DateTime @default(now())
+}
+
+model Finding {
+  id          String   @id @default(uuid())
+  controlId   String?
+  control     ComplianceControl? @relation(fields: [controlId], references: [id])
+  companyId   String   // duplicated — same tenant-scoping pattern as Evidence.companyId above
+  severity    String   // LOW | MEDIUM | HIGH | CRITICAL
+  description String
+  status      String   @default("OPEN") // OPEN | IN_PROGRESS | RESOLVED | ACCEPTED_RISK
+  source      String?  // e.g. "SecurityScan:<scanId>" — free text pointer to what raised this
+  createdAt   DateTime @default(now())
+
+  risk         Risk?
+  remediations Remediation[]
+}
+
+model Risk {
+  id          String   @id @default(uuid())
+  findingId   String   @unique
+  finding     Finding  @relation(fields: [findingId], references: [id])
+  likelihood  Int      // 1-5
+  impact      Int      // 1-5
+  score       Int      // likelihood * impact, computed server-side at write time — never trust a client-submitted score
+  ownerUserId String?
+  treatment   String   @default("UNTREATED") // UNTREATED | MITIGATE | ACCEPT | TRANSFER | AVOID
+  createdAt   DateTime @default(now())
+}
+
+model Remediation {
+  id          String    @id @default(uuid())
+  findingId   String
+  finding     Finding   @relation(fields: [findingId], references: [id])
+  companyId   String    // duplicated for tenant-scoped "all my open remediation tasks" queries
+  action      String
+  ownerUserId String?
+  dueDate     DateTime?
+  status      String    @default("OPEN") // OPEN | IN_PROGRESS | DONE | VERIFIED
+  createdAt   DateTime  @default(now())
+}
+
+// =====================================================================
+// ACCOUNT LOCKOUT (Phase 16) — persistent, DB-backed brute-force
+// protection, on top of (not instead of) the in-memory rate limiter.
+// The rate limiter alone resets on every process restart/deploy and
+// doesn't survive across multiple instances; this table is the durable
+// backstop. Progressive backoff, not a permanent lock (see
+// utils/accountLockout.js), specifically to avoid becoming a trivial
+// DoS vector (an attacker permanently locking a real user out just by
+// submitting wrong passwords).
+// =====================================================================
+model AccountLockout {
+  id           String    @id @default(uuid())
+  scope        String    // "user" | "admin" — separate tracks per portal, mirroring the separate JWT secrets / separate login systems already in place
+  identifier   String    // normalized (lowercased) email
+  failedCount  Int       @default(0)
+  lockedUntil  DateTime?
+  lastFailedAt DateTime?
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([scope, identifier])
+}
+
+// =====================================================================
+// SCHEDULER LOCK (Phase 13) — a simple DB-backed distributed lock so
+// the existing setInterval-based scheduler doesn't run the same
+// scheduled job (e.g. monthly auto-scans) on every replica in a
+// multi-instance deployment. This is NOT a full job queue (no retries,
+// backoff, dead-letter handling, or worker pool) — it only prevents
+// duplicate concurrent execution of a named recurring job. A real
+// queue (BullMQ/Redis, Temporal, or a cloud scheduler) is the
+// documented next step for anything beyond "don't run this twice."
+// =====================================================================
+model SchedulerLock {
+  id        String   @id @default(uuid())
+  jobName   String   @unique
+  lockedBy  String   // instance identifier (hostname:pid or similar)
+  lockedAt  DateTime @default(now())
+  expiresAt DateTime // lease expiry — if the holder crashes mid-job, another instance can reclaim after this
+}

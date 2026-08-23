@@ -1,0 +1,8 @@
+node_modules/
+dist/
+build/
+.env
+*.log
+backend/dev.db
+backend/generated-documents/
+.DS_Store

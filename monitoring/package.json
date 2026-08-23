@@ -1,0 +1,17 @@
+{
+  "name": "suraksha-monitoring",
+  "version": "1.0.0",
+  "description": "Standalone monitoring service - independently checks if the SuRaksha backend is healthy",
+  "main": "src/monitor.js",
+  "scripts": {
+    "start": "node src/monitor.js",
+    "dev": "nodemon src/monitor.js"
+  },
+  "dependencies": {
+    "axios": "^1.7.7",
+    "express": "^4.21.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.4"
+  }
+}
